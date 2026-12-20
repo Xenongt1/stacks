@@ -1,0 +1,73 @@
+{
+	"manifest_version": 3,
+	"name": "Stacks",
+	"version": "0.5.0",
+	"description": "Ask a side question about any part of a Claude or ChatGPT answer, right under it, without changing your chat.",
+	"permissions": [
+		"storage",
+		"scripting"
+	],
+	"host_permissions": [
+		"https://claude.ai/*",
+		"https://chatgpt.com/*",
+		"https://chat.openai.com/*"
+	],
+	"content_scripts": [
+		{
+			"matches": [
+				"https://chatgpt.com/*",
+				"https://chat.openai.com/*"
+			],
+			"js": [
+				"src/helper/bootstrap.js"
+			],
+			"run_at": "document_start"
+		},
+		{
+			"matches": [
+				"https://claude.ai/*",
+				"https://chatgpt.com/*",
+				"https://chat.openai.com/*"
+			],
+			"js": [
+				"src/core/logic.js",
+				"src/core/store.js",
+				"src/core/pack.js",
+				"src/core/voice.js",
+				"src/vendor/katex.min.js",
+				"src/vendor/purify.min.js",
+				"src/vendor/marked.umd.js",
+				"src/ui/markdown.js",
+				"src/ui/inline.js",
+				"src/adapter/claude-web.js",
+				"src/sites/claude.js",
+				"src/sites/chatgpt.js",
+				"src/helper/chatgpt-helper.js",
+				"src/content.js"
+			],
+			"css": [
+				"src/page.css"
+			],
+			"run_at": "document_idle"
+		}
+	],
+	"action": {
+		"default_popup": "src/popup/popup.html",
+		"default_title": "Stacks",
+		"default_icon": {
+			"16": "icons/16.png",
+			"32": "icons/32.png",
+			"48": "icons/48.png",
+			"128": "icons/128.png"
+		}
+	},
+	"icons": {
+		"16": "icons/16.png",
+		"32": "icons/32.png",
+		"48": "icons/48.png",
+		"128": "icons/128.png"
+	},
+	"background": {
+		"service_worker": "background.js"
+	}
+}

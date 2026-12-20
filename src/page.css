@@ -1,0 +1,7 @@
+/* Marks sentences that have a side thread. Uses the CSS Custom Highlight API, so the site's own
+   elements are never changed. Click a marked sentence to open its thread again. */
+::highlight(side-thread) {
+	background-color: rgba(217, 119, 87, 0.16);
+	text-decoration: underline dotted rgba(217, 119, 87, 0.75);
+	text-underline-offset: 3px;
+}
