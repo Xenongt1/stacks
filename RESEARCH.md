@@ -136,3 +136,32 @@ Not built, for later. Putting the conversation in a claude.ai project, whose con
 
 - Mermaid 13.0.0 (MIT) draws diagrams. It is loaded into the tab only when an answer has a diagram, runs with its strict security level, and its picture is cleaned by DOMPurify before it is shown. The library file contains no `eval` or `new Function`, which Chrome extensions don't allow. On 20 Dec 2026 the thread code drew a Mermaid flowchart correctly in a real browser (Edge), on a demo page with a mock chat. It has not yet been tried inside a real claude.ai or ChatGPT tab, where it runs in the extension's own script world.
 - If Claude makes an artifact despite being asked not to, its content is kept as a code block so diagrams and drawings still show. The shape of artifact data in the conversation (`tool_use` with `input.type` and `input.content`) is assumed and not checked.
+
+## Gemini page (checked live, structure only, 21 Dec 2026)
+
+- A saved chat's address is `/app/<id>`. A new chat is `/app`.
+- Each turn is a `div.conversation-container` with an id, holding `user-query` (your message, text in `.query-text`) and `model-response` (the answer, text in `.markdown`).
+- The answer's `.markdown` has `aria-busy`, which read "false" on finished answers. Its value while Gemini is still writing was not seen.
+- The message box is a Quill editor, `.ql-editor[contenteditable="true"][role="textbox"]`, labelled "Enter a prompt for Gemini". A "Send message" button appears once there is text.
+- The dictation button is inside `speech-dictation-mic-button`, labelled "Dictate (⌘⇧D)".
+- The temporary chat switch is inside `temp-chat-button`, labelled "Turn on temporary chat", and "Turn off temporary chat" after a click. The address stayed `/app`.
+- Older turns load as you scroll up, so only loaded turns are on the page.
+- Typing into the box and turning the temporary switch on and off were tried, then undone. Nothing was sent.
+- 21 Dec 2026, second look. With the switch on, Gemini also shows a `.temporary-chat-card` element, which Stacks now uses as a second sign. In an active tab the switch and the message box appeared at the same moment. How Gemini behaves in a background tab that was never shown could not be checked here. Your first try on 0.6.0 failed at this step, so 0.6.1 waits longer for the switch and lets Claude answer when it can't be confirmed.
+
+## Gemini layout and Perplexity (checked live, structure only, 21 Dec 2026)
+
+- On Gemini the answer's `.markdown` box is the full width of the chat (1,154 px in your window). Each paragraph, heading and list inside it has a max width of 708 px and equal side margins (223 px each there), which centres the text. A plain block put between them spans the whole box, which is what your screenshot showed. 0.7.0 copies the neighbouring paragraph's side margins and max width onto the thread.
+- On Perplexity the message box is a Lexical editor labelled "Ask anything…". The incognito switch is labelled "Use incognito: create anonymous sessions that aren't saved to your history and expire after 24 hours", and "Exit incognito" after a click. It was turned on and back off. No Perplexity thread was opened, so how an answer is marked up was not seen, and the helper reads it with the general layer's markers.
+
+## DeepSeek and Grok (checked live, signed in, structure only, 21 Dec 2026)
+
+- DeepSeek. The message box is a textarea with the placeholder "Message DeepSeek". Send is a round filled button next to it with no label. A chat's address is `/a/chat/s/<id>`. Messages sit in a virtual list (`[data-virtual-list-item-key]` > `.ds-message`). The answer is `.ds-markdown.ds-assistant-message-main-content`, and the model's thinking is another `.ds-markdown` inside `.ds-think-content`. No private or temporary chat option was found on the page.
+- Grok. The message box is a textarea labelled "Ask Grok anything". The private switch is labelled "Switch to Private Chat", and "Exit Private Chat" with aria-pressed true after a click. It was turned on and back off. Send is labelled "Send" (seen signed out). No Grok answer was on screen, so how Grok marks up an answer was not seen, and Stacks reads it with common markers.
+
+## Chrome's built-in AI (read 21 Dec 2026, used in 0.9 only, removed in 0.10 because of the download size)
+
+- Google's Prompt API page lists Chrome 138 for extensions (Chrome 148 for web pages). It gives the calls `LanguageModel.availability()`, `LanguageModel.create()` with a download `monitor`, and `session.prompt()` / `promptStreaming()`, and asks extension developers to remove the expired `aiLanguageModelOriginTrial` permission, so no permission is listed as needed. Source developer.chrome.com/docs/ai/prompt-api.
+- Hardware it lists. Windows 10 or 11, macOS 13 or later, Linux, or ChromeOS on Chromebook Plus. At least 22 GB free on the drive with the Chrome profile. A GPU with more than 4 GB of memory, or 16 GB of RAM and 4 or more CPU cores. Android and iOS aren't supported.
+- Which extension contexts expose it isn't spelled out on that page. Chromium's notes say developers can check for `LanguageModel` "from extension window and worker scripts", so Stacks calls it from the background worker and the popup. Whether it works on your computer wasn't tested here, because it can't run in this test setup.
+- Answers from this small model are weaker than the big chat models. That's a judgement from Google's own description of it as an on-device model, not a measurement.

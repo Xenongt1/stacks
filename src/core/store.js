@@ -24,7 +24,7 @@
 
 	const SCHEMA = 3;
 	const threadsKey = (site, conv) => `st:t3:${site}:${conv}`;
-	const DEFAULT_SETTINGS = { mode: 'auto' }; // auto | native | sidechat (claude.ai only)
+	const DEFAULT_SETTINGS = { engine: 'auto' }; // auto or an engine name (src/core/engines.js); showList false hides the thread list
 
 	// Keeps only well-formed threads, filling fields that older versions didn't have.
 	ST.normalizeThread = function (t, site, conv) {
@@ -42,6 +42,7 @@
 			createdAt: Number(t.createdAt) || Date.now(),
 			updatedAt: Number(t.updatedAt) || Date.now(),
 			mode: ['native', 'sidechat', 'helper', 'hub', 'pack'].includes(t.mode) ? t.mode : null,
+			engine: ['claude', 'chatgpt', 'gemini', 'perplexity', 'grok', 'deepseek', 'site'].includes(t.engine) ? t.engine : null,
 			hubN: Number.isInteger(t.hubN) ? t.hubN : null,
 			hubFor: Number(t.hubFor) || null,
 			sideConvId: typeof t.sideConvId === 'string' ? t.sideConvId : null,

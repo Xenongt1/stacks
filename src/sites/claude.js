@@ -18,6 +18,8 @@
 		name: 'Claude',
 		matches: () => location.hostname === 'claude.ai',
 		ANSWER,
+		ownEngine: 'claude',
+		directEngine: 'claude', // answered with claude.ai's own requests, no background tab
 		conversationId: () => location.pathname.match(/\/chat\/([0-9a-f-]{36})/i)?.[1] ?? null,
 		answerOf(node) {
 			const el = node?.nodeType === 1 ? node : node?.parentElement;
@@ -69,6 +71,7 @@
 			thread.orgId = org;
 			const start = async (text) => {
 				const merged = !!document.querySelector('[data-turn-key]');
+				rememberPlatform(merged ? 'merged' : 'legacy');
 				thread.sideConvId = crypto.randomUUID();
 				thread.sidePlatform = merged ? 'merged' : 'legacy';
 				thread.sideTemporary = merged;
@@ -91,6 +94,45 @@
 				throw e;
 			}
 		},
+	};
+
+	// Which kind of account this is, learned from a chat page, for the helper below (whose blank
+	// new-chat page has no messages to tell).
+	function rememberPlatform(p) { try { chrome.storage.local.set({ 'st:claudePlatform': p }); } catch { /* reload pending */ } }
+	async function knownPlatform() {
+		try { return (await chrome.storage.local.get('st:claudePlatform'))['st:claudePlatform'] || null; } catch { return null; }
+	}
+
+	// The helper used when Claude answers for another site: in a background claude.ai tab that the
+	// extension opened, the first prompt starts a temporary side chat and later prompts continue it.
+	let helperChat = null; // { conv, platform, last }
+	(ST.helperSenders = ST.helperSenders || {}).claude = async function (prompt, onPartial) {
+		const A = api();
+		const org = A.orgId();
+		if (!org) throw Object.assign(new Error('Could not find your claude.ai account in the helper tab. Are you signed in to claude.ai?'), { kind: 'helper' });
+		const partial = text => onPartial?.({ text, markdown: true });
+		if (!helperChat) {
+			const tryOrder = (await knownPlatform()) === 'legacy' ? ['legacy', 'merged'] : ['merged', 'legacy'];
+			let lastErr = null;
+			for (const platform of tryOrder) {
+				const conv = crypto.randomUUID();
+				try {
+					const send = platform === 'merged' ? A.sideChatSendMerged : A.sideChatSendLegacy;
+					const reply = await send({ org, sideConv: conv, creating: true, temporary: platform === 'merged', text: prompt, parentId: '', inlineAttachments: [], title: 'Side question', onPartial: partial });
+					helperChat = { conv, platform, last: reply.assistantId };
+					rememberPlatform(platform);
+					return { text: reply.text, markdown: true };
+				} catch (e) {
+					lastErr = e;
+					if (e.status === 401 || e.status === 429 || ST.isContextGone(e)) break;
+				}
+			}
+			throw lastErr;
+		}
+		const send = helperChat.platform === 'legacy' ? A.sideChatSendLegacy : A.sideChatSendMerged;
+		const reply = await send({ org, sideConv: helperChat.conv, creating: false, text: prompt, parentId: helperChat.last || '', onPartial: partial });
+		helperChat.last = reply.assistantId || helperChat.last;
+		return { text: reply.text, markdown: true };
 	};
 
 	(ST.sites = ST.sites || []).push(site);

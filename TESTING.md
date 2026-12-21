@@ -5,7 +5,7 @@ Open Chrome's console on the tab you are testing (F12, then Console) and type `S
 ## A. It loads
 
 1. Install as the README says, then reload a claude.ai chat.
-2. The console shows `[SideThread] ready claude 0.5.0`.
+2. The console shows `[SideThread] ready claude 0.10.0`.
 
 ## B. Inline thread on claude.ai
 
@@ -39,3 +39,36 @@ Open Chrome's console on the tab you are testing (F12, then Console) and type `S
 2. Select a sentence, press **Ask**, and ask something. A background tab with a ChatGPT temporary chat appears. Leave it alone. The answer should appear in the thread.
 3. Ask a follow-up, then highlight another sentence and ask. The second thread replaces the first background tab with a new one.
 4. If nothing comes back within a minute, look at the background tab and send the console lines from both tabs.
+
+## G. Gemini (new in 0.6)
+
+1. Open a Gemini chat with a few answers and reload it. The console shows `[SideThread] ready gemini 0.10.0`.
+2. Select a sentence in an answer and press **Ask**. The thread should line up with the answer's text, not stretch to the left. Ask something. A background tab opens Gemini, turns on its temporary chat and asks there. Leave it alone.
+3. Check that no new chat appears in your Gemini history. If Gemini's temporary chat switch can't be turned on, the thread says so and nothing is sent.
+
+## H. Any other site (new in 0.6)
+
+1. On Perplexity, select part of an answer and press **Ask**. Perplexity answers in an incognito session in a background tab. On DeepSeek, Grok, Copilot, Mistral, Poe or Google AI Studio, the thread asks you to pick who answers in the popup.
+2. On any other site, open the Stacks popup, press **Turn on**, allow the site in Chrome's prompt, then try the same.
+3. In the popup, set **Who answers** to ChatGPT or Gemini and start a new thread. It should be answered there instead.
+4. If the thread opens under the wrong part of the page, send the console lines and the site's address.
+
+## I. Grok and DeepSeek (new in 0.8)
+
+1. On grok.com, select part of an answer and press **Ask**. A background tab opens Grok, turns on Private Chat and asks there. Check that nothing new appears in your Grok history.
+2. On chat.deepseek.com, select part of an answer and press **Ask**. The thread should say that DeepSeek has no private chat and that nothing was sent.
+3. If you're happy for DeepSeek side chats to appear in your DeepSeek history, tick the box in the popup and ask again. A background tab opens DeepSeek and asks there.
+4. If an answer never comes back, open the background tab, look at what happened, and send the console lines from both tabs.
+
+## J. Any chat site (new in 0.9)
+
+1. Open a chat site Stacks doesn't know (for example chat.mistral.ai or poe.com, or another site turned on from the popup). In the popup, tick Try this site's own AI. Select part of an answer and ask. A background tab opens that site and asks there. Check the site's history afterwards, because Stacks can't know whether it keeps that chat.
+2. If the answer never comes or the wrong text comes back, Stacks guessed the layout wrong. Send the console lines from the background tab and the site's address.
+
+## K. Speed, the list and the shortcut (new in 0.10)
+
+1. On Gemini or ChatGPT, highlight a sentence and wait a few seconds before pressing Ask. A background tab should already be open for that AI. Ask. The answer should start sooner than in 0.9, with no new tab opening.
+2. On Gemini, the thread should sit in the same column as the paragraph above it, not off to one side. If it doesn't, send a screenshot and the window width.
+3. Select text and press Alt+S (Option+S on a Mac). The thread opens.
+4. After asking in two threads, a small button with the number 2 shows at the right side of the page. Close both threads, open the list and pick one. The page scrolls to it and opens it.
+5. In the popup, untick Show the list of side threads. The button goes away.

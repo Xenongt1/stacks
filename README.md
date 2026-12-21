@@ -1,16 +1,36 @@
 # Stacks
 
-**Ask about any part of an AI answer, right where it is.** Highlight a sentence in a claude.ai or ChatGPT answer, press Ask, and a small side thread opens under that paragraph. Follow up there, then close it. Your main chat stays clean, and each side question uses only a small slice of the conversation, so it costs little of your plan.
+**Ask about any part of an AI answer, right where it is.** Highlight a sentence in an answer on claude.ai, ChatGPT, Gemini or another AI site, press Ask, and a small side thread opens under that paragraph. Follow up there, then close it. Your main chat stays clean, and each side question uses only a small slice of the conversation, so it costs little of your plan.
 
 ![Stacks side thread under a highlighted sentence](docs/screenshot.png)
 
 Full documentation, with every part and how to change it, is in [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md).
 
-## Prototype 0.5.0
+## Prototype 0.10.0
 
-Highlight part of an answer on claude.ai or ChatGPT and press the small **Ask** button next to it. A side thread opens right under that paragraph, inside the chat. Read, scroll inside it and ask follow-ups there, by typing or by pressing the microphone. Press **Close** (or Esc) and it folds away, leaving the chat exactly as it was. The sentence stays lightly marked, and clicking it opens the thread again.
+## Where it works
+
+- **claude.ai** reads the chat with claude.ai's own requests, and Claude answers in a temporary side chat.
+- **ChatGPT** reads the chat from its page, and ChatGPT answers in a temporary chat in a background tab.
+- **Gemini** reads the chat from its page, and Gemini answers in a temporary chat in a background tab. Stacks turns on Gemini's temporary chat first. If that can't be confirmed, nothing is sent and the thread says so, so side chats never land in your Gemini history.
+- **Perplexity** reads the page with the general layer, and Perplexity answers in an incognito session in a background tab, which Perplexity doesn't keep in your history.
+- **Grok** reads the page with the general layer, and Grok answers in a Private Chat in a background tab.
+- **DeepSeek** reads the chat from its page, leaving out the thinking panel. DeepSeek has no private chat, so its side chats would be saved in your DeepSeek history. Stacks asks DeepSeek only after you tick that in the popup, and otherwise sends nothing and says so.
+- **Any other chat site** uses a general layer. It finds the answer by common page markers, or by the nearest block of paragraphs. To have that site's own AI answer, tick Try this site's own AI in the popup there. Stacks then opens the site in a background tab, guesses where its message box, Send button and new answer are, and asks there. It can't know whether the site keeps that chat in your history, which is why it asks you first, and an unusual layout can still trip it. Copilot, Mistral, Poe and Google AI Studio are on from the start, and any other site can be turned on from the popup.
+
+For any other site, open the Stacks popup there and press Turn on, and Chrome asks you to allow that one site.
+
+In the popup you can choose who answers side questions. "Each site's own AI" is the default, and Claude, ChatGPT, Gemini, Perplexity, Grok or DeepSeek answer elsewhere only when you pick one. A thread keeps the AI it started with.
+
+The general layer guesses where answers are, so it can pick the wrong block on an unusual page. Sites with their own adapter (claude.ai, ChatGPT, Gemini) are more reliable.
+
+Highlight part of an answer and press the small **Ask** button next to it. A side thread opens right under that paragraph, inside the chat. Read, scroll inside it and ask follow-ups there, by typing or by pressing the microphone. Press **Close** (or Esc) and it folds away, leaving the chat exactly as it was. The sentence stays lightly marked, and clicking it opens the thread again.
 
 It uses your own signed-in session and your plan's usage. There is no API key.
+
+- **Shortcut.** Select text and press Alt+S (Option+S on a Mac) to open a thread without the Ask button.
+- **Side threads list.** A small button at the side of the page lists every side thread in the open chat. Pick one to jump to its sentence and open it. It can be hidden in the popup.
+- **Speed.** When you highlight, Stacks starts loading a background tab for the AI that will answer and switches it to its temporary or private mode, sending nothing. When you ask, that ready tab is used, so the wait for a page to load is mostly gone. An unused ready tab closes after 5 minutes. claude.ai needs no tab, because it is asked directly.
 
 ## Please read this first
 
@@ -44,26 +64,27 @@ Press the microphone in a thread to speak your question. It presses the site's o
 
 ## Install (Chrome, Edge, Brave or Arc on a computer)
 
-1. Unzip `stacks-0.5.0.zip` into a folder you will keep.
+1. Unzip `stacks-0.10.0.zip` into a folder you will keep.
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
 3. If an older Side Thread is listed, press **Remove** on it first.
 4. Press **Load unpacked** and pick the folder that holds `manifest.json`.
 5. Reload any claude.ai or ChatGPT tab that was already open.
 
-It asks for local storage, access to claude.ai and chatgpt.com, and "scripting", which lets it load a new version into open tabs after an update and add the diagram library when a diagram appears.
+It asks for local storage, access to the AI sites listed above, "scripting" (to load a new version into open tabs, add the diagram library, and run on sites you turn on), and "activeTab" (so the popup can see which site you are on). Access to any other site is asked for only when you press Turn on for it.
 
 ## Where things are kept
 
-Side threads are saved in Chrome's local storage on this computer only. Data saved by earlier versions is moved to the new format the first time it runs, and anything damaged is dropped instead of breaking the page.
+Side threads are saved in Chrome's local storage on this computer only, so they last across days and browser restarts. When you come back to a chat, the marked sentences return once that answer is on the page again. ChatGPT and Gemini load older answers only as you scroll up, so a mark far up appears when you reach it. Temporary chats aren't kept by the sites, so their threads have nothing to come back to. Removing the extension deletes the threads. Data saved by earlier versions is moved to the new format the first time it runs, and anything damaged is dropped instead of breaking the page.
 
 ## Files
 
 - `src/core/logic.js` builds the context pack (`ST.contextFor`, `ST.buildPack`, limits in `ST.PACK_LIMITS`).
 - `src/core/pack.js` decides what each message carries.
+- `src/core/engines.js` decides which AI answers and reaches it from any page.
 - `src/core/voice.js` drives each site's own voice input.
-- `src/sites/claude.js` and `src/sites/chatgpt.js` hold everything specific to each site. Adding another site means adding one file like these.
+- `src/sites/claude.js`, `chatgpt.js` and `gemini.js` hold everything specific to each site. `src/sites/generic.js` is the general layer for every other site.
 - `src/adapter/claude-web.js` holds claude.ai's request details.
-- `src/helper/` and `background.js` run the ChatGPT background tab and load the diagram library.
+- `src/helper/` and `background.js` run the background answer tabs, load the diagram library and turn Stacks on for other sites.
 - `src/ui/inline.js` draws the inline thread and the Ask button, taking its font and colours from the page.
 - `src/ui/markdown.js` shows answers and cleans them so a reply can never run code.
 - `src/vendor/` holds four unchanged libraries, marked 15.0.12 (MIT), KaTeX 0.19.1 (MIT), DOMPurify 3.5.1 (Apache-2.0 or MPL-2.0) and Mermaid 13.0.0 (MIT), with their licence files.

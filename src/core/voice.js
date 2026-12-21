@@ -59,6 +59,12 @@
 			button: () => byLabel(/dictat|microphone|\bmic\b|speech to text|record/i, /voice mode|start voice|conversation|stop/i),
 			stop: () => byLabel(/stop.*(dictat|record)|(dictat|record).*(stop|done|finish)|^\s*(stop|done)\b/i) || byLabel(/dictat|microphone|\bmic\b/i, /voice mode/i),
 		},
+		// Checked on gemini.google.com on 21 Dec 2026: the mic is labelled "Dictate (⌘⇧D)".
+		gemini: {
+			composer: () => first(['.ql-editor[contenteditable="true"][role="textbox"]', 'rich-textarea [contenteditable="true"]']),
+			button: () => first(['speech-dictation-mic-button button']) || byLabel(/dictat|microphone/i, /voice mode|live/i),
+			stop: () => first(['speech-dictation-mic-button button']) || byLabel(/stop.*(dictat|record)|dictat/i),
+		},
 	};
 
 	// Starts listening. Returns { mode, stop() }. onText(text, final) gets the words; onEnd(error?) runs once.

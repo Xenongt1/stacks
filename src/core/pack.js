@@ -2,7 +2,8 @@
 // Each inline thread has its own small side chat. Its first message is a context pack built on
 // your computer (see ST.buildPack in logic.js); follow-ups send only the question. Reading the
 // conversation to build the pack downloads it, but costs nothing from your plan.
-// The site file supplies readConversation(), pageSignature() and threadSend().
+// The site file supplies readConversation() and pageSignature(); who answers comes from
+// ST.answererFor in src/core/engines.js.
 (function () {
 	'use strict';
 	const ST = (globalThis.SideThread = globalThis.SideThread || {});
@@ -21,8 +22,11 @@
 
 	ST.pack = {
 		messagesFor,
-		async ask(site, thread, question, { domAnswerText = '', onPartial, onPartialHtml } = {}) {
+		async ask(site, thread, question, { domAnswerText = '', onPartial, onPartialHtml, settings } = {}) {
 			const conv = thread.convId;
+			if (!settings) { try { settings = await ST.store.getSettings(); } catch { settings = {}; } }
+			const answerer = ST.answererFor(site, thread, settings);
+			if (answerer.engine) thread.engine = answerer.engine;
 			let ctxCache = null;
 			const ctx = async () => {
 				if (ctxCache) return ctxCache;
@@ -36,16 +40,16 @@
 			if (!thread.exchanges.length) {
 				const text = ST.buildPack({ ...(await ctx()), quote: thread.quote, question });
 				log(`new side thread: sending ${text.length} characters of context and question`);
-				r = await site.threadSend(thread, { first: text }, { onPartial, onPartialHtml });
+				r = await answerer.threadSend(thread, { first: text }, { onPartial, onPartialHtml, settings });
 				r.sent = text;
 			} else {
-				r = await site.threadSend(thread, {
+				r = await answerer.threadSend(thread, {
 					followUp: question,
 					// Used only if the thread's side chat is gone: start a new one with the same small
 					// pack plus this thread's earlier questions and answers.
 					restartWithQuestion: async () => ST.buildPack({ ...(await ctx()), quote: thread.quote, question, earlier }),
 					restartSeed: async () => ST.buildPack({ ...(await ctx()), quote: thread.quote, earlier, restart: true }),
-				}, { onPartial, onPartialHtml });
+				}, { onPartial, onPartialHtml, settings });
 				r.sent = r.sent || question;
 			}
 			thread.mode = 'pack';

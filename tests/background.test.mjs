@@ -24,6 +24,8 @@ function setup() {
 	const tabs = new Map([[5, { id: 5, url: 'https://claude.ai/chat/x' }]]);
 	let nextId = 100;
 	const injected = [];
+	const registered = [];
+	const granted = new Set();
 	const chrome = {
 		runtime: { getManifest: () => manifest, onMessage: { addListener: f => listeners.message.push(f) }, onConnect: { addListener: f => listeners.connect.push(f) }, onInstalled: { addListener: f => listeners.installed.push(f) } },
 		tabs: {
@@ -33,31 +35,38 @@ function setup() {
 			remove: async id => { tabs.delete(id); listeners.removed.forEach(f => f(id)); },
 			onRemoved: { addListener: f => listeners.removed.push(f) },
 		},
-		scripting: { insertCSS: async a => injected.push(['css', a]), executeScript: async a => injected.push(['js', a]) },
+		scripting: {
+			insertCSS: async a => injected.push(['css', a]), executeScript: async a => injected.push(['js', a]),
+			getRegisteredContentScripts: async ({ ids } = {}) => registered.filter(r => !ids || ids.includes(r.id)),
+			registerContentScripts: async list => registered.push(...list),
+			unregisterContentScripts: async ({ ids }) => { for (const id of ids) registered.splice(registered.findIndex(r => r.id === id), 1); },
+		},
+		permissions: { contains: async ({ origins }) => origins.every(o => granted.has(o)), remove: async ({ origins }) => origins.forEach(o => granted.delete(o)) },
 	};
 	const helperPorts = [];
 	function helperLoads(tab) {
-		const key = decodeURIComponent(tab.url.split('#st-helper=')[1]);
+		let key = decodeURIComponent(tab.url.split('#st-helper=')[1]);
 		const p = makePort('st-helper', { tab: { id: tab.id } });
 		p.received = [];
 		helperPorts.push(p);
 		listeners.connect.forEach(f => f(p));
 		// The helper's side: answer each prompt.
-		p.postMessage = (m) => { p.received.push(m); };
+		p.postMessage = (m) => { p.received.push(m); if (m.type === 'rekey') key = m.key; };
 		const toBg = m => p.deliver(m);
 		p.answer = (html) => { toBg({ type: 'partial', key, html: '<p>…</p>' }); toBg({ type: 'done', key, html, text: 'x' }); };
 		toBg({ type: 'hello', key });
 	}
-	vm.runInNewContext(code, { chrome, console, setTimeout, clearTimeout, Promise, Map, encodeURIComponent });
-	const ask = (key, seed, prompt) => {
+	const ctx = { chrome, console, setTimeout: (f, ms) => { const t = setTimeout(f, ms); t.unref?.(); return t; }, clearTimeout, Promise, Map, encodeURIComponent };
+	vm.runInNewContext(code, ctx);
+	const ask = (key, seed, prompt, engine) => {
 		const port = makePort('st-ask', { tab: { id: 5 } });
 		const got = [];
 		port.postMessage = m => got.push(m); // background -> origin
 		listeners.connect.forEach(f => f(port));
-		port.deliver({ type: 'ask', key, seed, prompt });
+		port.deliver({ type: 'ask', key, seed, prompt, engine });
 		return got;
 	};
-	return { listeners, tabs, injected, helperPorts, ask };
+	return { listeners, tabs, injected, helperPorts, ask, registered, granted, ctx };
 }
 
 test('the first call opens a helper tab and sends the context pack; later calls send only the question', async () => {
@@ -135,4 +144,109 @@ test('the diagram library is added to a tab only when it asks', async () => {
 	assert.equal(reply.ok, true);
 	assert.equal(env.injected[0][1].files.join(), 'src/vendor/mermaid.min.js');
 	assert.equal(env.listeners.message[0]({ type: 'other' }, { tab: { id: 5 } }, () => {}), false);
+});
+
+test('each engine opens its own temporary chat page', async () => {
+	const env = setup();
+	env.ask('cl-aaaaaaaa-111111111111', 'P', null, 'claude');
+	env.ask('ge-aaaaaaaa-222222222222', 'P', null, 'gemini');
+	await sleep(40);
+	const urls = [...env.tabs.values()].map(t => t.url);
+	assert.ok(urls.includes('https://claude.ai/new#st-helper=cl-aaaaaaaa-111111111111'));
+	assert.ok(urls.includes('https://gemini.google.com/app#st-helper=ge-aaaaaaaa-222222222222'));
+});
+
+test('a Markdown answer from the Claude helper is passed on as Markdown', async () => {
+	const env = setup();
+	const got = env.ask('cl-bbbbbbbb-333333333333', 'P', null, 'claude');
+	await sleep(40);
+	const hp = env.helperPorts[0];
+	hp.deliver({ type: 'partial', key: 'cl-bbbbbbbb-333333333333', text: 'Hal', markdown: true });
+	hp.deliver({ type: 'done', key: 'cl-bbbbbbbb-333333333333', text: '**Half**', markdown: true });
+	await sleep(10);
+	assert.equal(got[0].markdown, true);
+	assert.equal(got[0].text, 'Hal');
+	assert.equal(got.at(-1).markdown, true);
+	assert.equal(got.at(-1).text, '**Half**');
+});
+
+test('turning a site on registers the scripts for it only when Chrome gave access', async () => {
+	const env = setup();
+	const call = m => new Promise(r => env.listeners.message[0](m, {}, r));
+	const refused = await call({ type: 'enable-site', origin: 'https://chat.example.org', tabId: 5 });
+	assert.equal(refused.ok, false);
+	assert.equal(env.registered.length, 0);
+	env.granted.add('https://chat.example.org/*');
+	const ok = await call({ type: 'enable-site', origin: 'https://chat.example.org', tabId: 5 });
+	assert.equal(ok.ok, true);
+	assert.equal(env.registered[0].matches[0], 'https://chat.example.org/*');
+	assert.ok(env.registered[0].js.includes('src/content.js'));
+	assert.ok(env.injected.some(x => x[0] === 'js'), 'loaded into the open tab');
+	assert.equal((await call({ type: 'enable-site', origin: 'javascript:alert(1)' })).ok, false);
+	await call({ type: 'disable-site', origin: 'https://chat.example.org' });
+	assert.equal(env.registered.length, 0);
+});
+
+test('a page that claims a helper key it was not opened for is ignored', async () => {
+	const env = setup();
+	const intruder = makePort('st-helper', { tab: { id: 5 } });
+	env.listeners.connect.forEach(f => f(intruder));
+	intruder.deliver({ type: 'hello', key: 'cl-aaaaaaaa-999999999999' });
+	const got = env.ask('cl-aaaaaaaa-999999999999', 'SECRET PACK', null, 'claude');
+	await sleep(40);
+	assert.equal(intruder.sent.length, 0, 'the intruding page received nothing');
+	assert.equal(env.helperPorts.at(-1).received[0].prompt, 'SECRET PACK', 'the real helper tab got it');
+	assert.equal(got.length, 0);
+});
+
+const warmUp = (env, engine, origin = 'https://chatgpt.com') => new Promise(r => env.listeners.message.forEach(f => f({ type: 'warm', engine, origin }, { origin, tab: { id: 5 } }, r)));
+
+test('highlighting loads a ready tab for the AI, and the next side thread takes it over', async () => {
+	const env = setup();
+	const r = await warmUp(env, 'gemini');
+	assert.equal(r.ok, true);
+	await sleep(30);
+	assert.equal(env.helperPorts.length, 1);
+	const tab = [...env.tabs.values()].at(-1);
+	assert.match(tab.url, /gemini\.google\.com\/app#st-helper=wm-ge-/);
+	assert.equal(env.helperPorts[0].received[0].type, 'prepare', 'the tab gets ready (private mode) before any question');
+	const again = await warmUp(env, 'gemini');
+	assert.equal(again.reused, true, 'one ready tab per AI');
+	assert.equal(env.helperPorts.length, 1);
+	const got = env.ask('ge-aaaaaaaa-111111111111', 'PACK', null, 'gemini');
+	await sleep(30);
+	assert.equal(env.helperPorts.length, 1, 'no new tab was opened');
+	const rec = env.helperPorts[0].received;
+	assert.deepEqual(rec.slice(1).map(m => m.type), ['rekey', 'send']);
+	assert.equal(rec[1].key, 'ge-aaaaaaaa-111111111111');
+	assert.equal(rec[2].prompt, 'PACK');
+	env.helperPorts[0].answer('<p>Hi</p>');
+	await sleep(10);
+	assert.equal(got.at(-1).type, 'done');
+	// The next highlight loads a new ready tab, since the first one now belongs to a thread.
+	await warmUp(env, 'gemini');
+	await sleep(30);
+	assert.equal(env.helperPorts.length, 2);
+});
+
+test('a ready tab is not made for an AI Stacks doesn\'t know, or a bad site address', async () => {
+	const env = setup();
+	assert.equal((await warmUp(env, 'nope')).ok, false);
+	assert.equal((await warmUp(env, 'site', 'javascript:alert(1)')).ok, false);
+	assert.equal(env.tabs.size, 1);
+	assert.equal((await warmUp(env, 'site', 'https://chat.example.org')).ok, true);
+	await sleep(20);
+	assert.ok([...env.tabs.values()].some(t => /^https:\/\/chat\.example\.org\/#st-helper=wm-si-/.test(t.url)));
+});
+
+test('the guessing driver opens the page\'s own site', async () => {
+	const env = setup();
+	env.ask('si-aaaaaaaa-111111111111', 'P', null, 'site');
+	await sleep(40);
+	assert.equal([...env.tabs.values()].length, 1, 'no origin, no tab');
+	const port = makePort('st-ask', { tab: { id: 5 } }); const got = []; port.postMessage = m => got.push(m);
+	env.listeners.connect.forEach(f => f(port));
+	port.deliver({ type: 'ask', key: 'si-aaaaaaaa-222222222222', seed: 'P', prompt: null, engine: 'site', origin: 'https://chat.example.org' });
+	await sleep(40);
+	assert.ok([...env.tabs.values()].some(t => t.url === 'https://chat.example.org/#st-helper=si-aaaaaaaa-222222222222'));
 });

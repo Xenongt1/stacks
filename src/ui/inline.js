@@ -6,6 +6,9 @@
 	'use strict';
 	const ST = (globalThis.SideThread = globalThis.SideThread || {});
 
+	// The keyboard shortcut that opens a side thread on the selection (src/content.js).
+	ST.SHORTCUT_TEXT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '') ? 'Option+S' : 'Alt+S';
+
 	const ICONS = {
 		up: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 		send: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -190,6 +193,34 @@ textarea::placeholder { color: var(--muted); }
 			navigator.clipboard?.writeText(code).then(() => { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy'; }, 1200); }).catch(() => {});
 		});
 
+		// Lines the thread up with the paragraph above it. Some sites centre each paragraph with
+		// auto margins and a max width (Gemini does: 708 px wide with equal side margins, seen live
+		// on 21 Dec 2026), and a plain block would then span the whole answer area instead.
+		let alignObs = null;
+		function alignTo(ref) {
+			alignObs?.disconnect(); alignObs = null;
+			host.style.marginLeft = host.style.marginRight = host.style.maxWidth = host.style.width = '';
+			if (!ref || !host.parentElement) return;
+			// If the block sits in a row layout, take a whole row of it.
+			host.style.flexBasis = '100%'; host.style.gridColumn = '1 / -1';
+			// Line up with the block above by measuring where it actually is, whatever CSS put it
+			// there (Gemini centres its paragraphs with margins and a max width).
+			const apply = () => {
+				if (!ref.isConnected || !host.isConnected) return;
+				const r = ref.getBoundingClientRect();
+				if (!r.width) return;
+				host.style.marginLeft = host.style.marginRight = host.style.width = host.style.maxWidth = '';
+				const h = host.getBoundingClientRect();
+				const dx = Math.round(r.left - h.left);
+				if (Math.abs(dx) < 1 && Math.abs(r.width - h.width) < 1) return;
+				host.style.marginLeft = `${dx}px`;
+				host.style.width = `${Math.round(r.width)}px`;
+				host.style.maxWidth = '100%';
+			};
+			apply();
+			if (typeof ResizeObserver !== 'undefined') { alignObs = new ResizeObserver(() => requestAnimationFrame(apply)); alignObs.observe(host.parentElement); alignObs.observe(ref); }
+		}
+
 		function theme() {
 			const bg = backgroundOf(host.parentElement || document.body);
 			host.style.setProperty('--bg', bg);
@@ -203,6 +234,7 @@ textarea::placeholder { color: var(--muted); }
 			mount(el, where = 'after') {
 				if (where === 'append') el.appendChild(host); else el.after(host);
 				theme();
+				alignTo(where === 'after' ? el : null);
 			},
 			get connected() { return host.isConnected; },
 			open() {
@@ -216,7 +248,7 @@ textarea::placeholder { color: var(--muted); }
 				return new Promise((resolve) => {
 					if (closing) return resolve();
 					closing = true;
-					const done = () => { host.remove(); resolve(); };
+					const done = () => { alignObs?.disconnect(); host.remove(); resolve(); };
 					if (!animate || reducedMotion() || !st.classList.contains('open')) { st.classList.remove('open'); done(); return; }
 					st.classList.remove('open');
 					const clip = $('.clip');
@@ -289,6 +321,7 @@ button:hover { border-color: var(--line-strong); }
 @media (prefers-reduced-motion: reduce) { button { transition: none; transform: none; } }
 </style><button type="button" aria-label="Ask a side question about the selection">${ICONS.branch}<span>Ask</span></button>`;
 		const btn = root.querySelector('button');
+		btn.title = `Ask a side question (${ST.SHORTCUT_TEXT || 'Alt+S'})`;
 		let onClick = null;
 		btn.addEventListener('mousedown', e => e.preventDefault()); // keep the page's selection
 		btn.addEventListener('click', () => { const cb = onClick; pill.hide(); cb?.(); });
@@ -322,5 +355,74 @@ button:hover { border-color: var(--line-strong); }
 			remove() { host.remove(); },
 		};
 		return pill;
+	};
+	// The list of side threads in the open chat: a small button at the side of the page, and the
+	// list it opens. Picking a thread scrolls to its sentence and opens it.
+	// onPick(id) returns 'ok', 'not-loaded' (its part of the chat isn't on the page) or 'gone'.
+	ST.ThreadList = function ({ onPick }) {
+		const host = document.createElement('div');
+		host.setAttribute('data-side-thread-list', '');
+		host.style.cssText = 'position:fixed;right:14px;bottom:132px;z-index:2147483645;';
+		const root = host.attachShadow({ mode: 'open' });
+		root.innerHTML = `<style>
+:host { all: initial; }
+* { box-sizing: border-box; }
+.wrap { font: 13px/1.4 var(--font, ui-sans-serif, system-ui, sans-serif); color: var(--fg); }
+.btn { display: none; align-items: center; gap: 5px; padding: 6px 9px; border-radius: 999px; cursor: pointer; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 12px rgba(0,0,0,.08); font: inherit; }
+.btn:hover { border-color: var(--line-strong); }
+.panel { position: absolute; right: 0; bottom: 40px; width: min(340px, 80vw); max-height: 55vh; overflow-y: auto; padding: 6px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.16); }
+.head { font-weight: 600; padding: 4px 8px 6px; }
+.item { display: block; width: 100%; text-align: left; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.item:hover, .item:focus-visible { background: var(--soft); outline: none; }
+.q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.n { font-size: .82em; color: var(--muted); }
+.note { font-size: .82em; color: var(--muted); padding: 4px 8px 6px; }
+</style><div class="wrap"><div class="panel" hidden role="dialog" aria-label="Side threads in this chat"><div class="head">Side threads</div><div class="items"></div><div class="note" hidden></div></div>
+<button class="btn" type="button" aria-expanded="false">${ICONS.branch}<span class="count"></span></button></div>`;
+		const $ = q => root.querySelector(q);
+		const btn = $('.btn'), panel = $('.panel'), items = $('.items'), note = $('.note');
+		(document.documentElement).appendChild(host);
+		const close = () => { panel.hidden = true; btn.setAttribute('aria-expanded', 'false'); note.hidden = true; };
+		btn.addEventListener('click', () => { panel.hidden = !panel.hidden; btn.setAttribute('aria-expanded', String(!panel.hidden)); note.hidden = true; });
+		document.addEventListener('mousedown', (e) => { if (!e.composedPath().includes(host)) close(); }, true);
+		host.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); });
+		const api = {
+			host,
+			update(list, refEl) {
+				const cs = getComputedStyle(refEl || document.body);
+				const w = root.querySelector('.wrap');
+				w.style.setProperty('--bg', backgroundOf(refEl || document.body));
+				w.style.setProperty('--fg', cs.color);
+				w.style.setProperty('--font', cs.fontFamily);
+				w.style.setProperty('--line', `color-mix(in srgb, ${cs.color} 18%, transparent)`);
+				w.style.setProperty('--line-strong', `color-mix(in srgb, ${cs.color} 40%, transparent)`);
+				w.style.setProperty('--soft', `color-mix(in srgb, ${cs.color} 7%, transparent)`);
+				w.style.setProperty('--muted', `color-mix(in srgb, ${cs.color} 62%, transparent)`);
+				btn.style.display = list.length ? 'inline-flex' : 'none';
+				if (!list.length) close();
+				$('.count').textContent = String(list.length);
+				btn.title = `${list.length} side thread${list.length === 1 ? '' : 's'} in this chat`;
+				btn.setAttribute('aria-label', btn.title);
+				items.textContent = '';
+				for (const t of list) {
+					const b = document.createElement('button');
+					b.className = 'item'; b.type = 'button';
+					const q = document.createElement('span'); q.className = 'q'; q.textContent = t.quote.length > 160 ? `${t.quote.slice(0, 160)}…` : t.quote;
+					const n = document.createElement('span'); n.className = 'n'; n.textContent = `${t.count} question${t.count === 1 ? '' : 's'}`;
+					b.append(q, n);
+					b.addEventListener('click', () => {
+						const r = onPick(t.id);
+						if (r === 'ok') { close(); return; }
+						note.hidden = false;
+						note.textContent = r === 'not-loaded' ? 'That part of the chat isn\'t on the page yet. Scroll up so it loads, then pick it again.' : 'That side thread was deleted.';
+					});
+					items.append(b);
+				}
+			},
+			remove() { host.remove(); },
+		};
+		return api;
 	};
 })();

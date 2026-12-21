@@ -8,15 +8,17 @@
 	const site = (ST.sites || []).find(s => { try { return s.matches(); } catch { return false; } });
 	if (!site) return;
 
-	// A tab the extension opened as a ChatGPT helper does nothing else.
-	if (site.id === 'chatgpt' && ST.helperKey?.()) { ST.runHelper(ST.helperKey()); return; }
+	// A tab the extension opened as a helper (a background temporary chat) does nothing else.
+	const helperKey = ST.helperKey?.();
+	const helperFor = ST.helperSenders?.[site.ownEngine || site.id];
+	if (helperKey && helperFor) { ST.runHelper(helperKey, helperFor); return; }
 
 	// ======== one copy per page ========
 	// After an update the new version is loaded into open tabs (background.js). Tell any older copy
 	// in this page to stop, and remove what it drew.
 	const instance = Math.random().toString(36).slice(2);
 	document.dispatchEvent(new CustomEvent('side-thread:retire', { detail: { instance, version: VERSION } }));
-	for (const el of document.querySelectorAll('#side-thread-root, [data-side-thread-host], [data-side-thread-pill]')) el.remove();
+	for (const el of document.querySelectorAll('#side-thread-root, [data-side-thread-host], [data-side-thread-pill], [data-side-thread-list]')) el.remove();
 	document.documentElement.setAttribute('data-side-thread', VERSION);
 
 	const cleanups = [];
@@ -28,6 +30,7 @@
 		retired = true;
 		for (const c of cleanups.splice(0)) { try { c(); } catch {} }
 		pill.remove();
+		list.remove();
 		log('stopped:', why);
 	}
 	on(document, 'side-thread:retire', (e) => { if (e.detail?.instance !== instance) { retire('a newer copy took over'); for (const t of state.open.values()) t.ctl.close({ animate: false }); } });
@@ -36,6 +39,7 @@
 
 	const state = {
 		conv: null,
+		settings: {},
 		threads: [],
 		open: new Map(),      // thread id -> { ctl, thread }
 		pending: new Map(),   // thread id -> { question, partial, partialHtml }
@@ -44,6 +48,19 @@
 	};
 
 	const pill = ST.AskPill();
+	const list = ST.ThreadList({
+		onPick: (id) => {
+			const t = state.threads.find(x => x.id === id);
+			if (!t) return 'gone';
+			if (state.open.has(id)) { const o = state.open.get(id); o.ctl.scrollIntoView(); o.ctl.focus(); return 'ok'; }
+			const found = locate(t);
+			if (!found) return 'not-loaded';
+			found.range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+			openThread(t);
+			return 'ok';
+		},
+	});
+	cleanups.push(() => list.remove());
 
 	// ======== finding the block under a selection ========
 
@@ -116,7 +133,7 @@
 		return { quote, range, answerEl: a };
 	}
 
-	const fromOurUi = e => e.composedPath().some(n => n?.nodeType === 1 && (n.hasAttribute?.('data-side-thread-host') || n.hasAttribute?.('data-side-thread-pill')));
+	const fromOurUi = e => e.composedPath().some(n => n?.nodeType === 1 && (n.hasAttribute?.('data-side-thread-host') || n.hasAttribute?.('data-side-thread-pill') || n.hasAttribute?.('data-side-thread-list')));
 
 	function onSelectionMaybeChanged(e) {
 		if (e && (pill.isEvent(e) || fromOurUi(e))) return;
@@ -127,8 +144,34 @@
 			const rects = s.range.getClientRects();
 			const rect = rects.length ? rects[rects.length - 1] : s.range.getBoundingClientRect();
 			pill.show(rect, s.answerEl, () => startThread(s));
+			getReady();
 		}, 10);
 	}
+
+	// ======== getting the answering AI ready while you highlight ========
+	// Asks background.js to load a tab for the AI that would answer, so it is ready by the time you
+	// ask. Nothing is sent to that AI until you ask. Not needed on claude.ai, which is asked directly.
+	let lastReady = 0;
+	function getReady() {
+		if (Date.now() - lastReady < 20000) return;
+		const engine = ST.engineFor(site, null, state.settings);
+		if (!engine || site.directEngine === engine) return;
+		if (ST.ENGINES[engine]?.keepsHistory && !state.settings.allowHistory?.[engine]) return;
+		lastReady = Date.now();
+		try { chrome.runtime.sendMessage({ type: 'warm', engine, origin: location.origin }).catch(() => {}); } catch { /* extension reloaded */ }
+	}
+
+	// ======== the keyboard shortcut ========
+	// Alt+S (Option+S on a Mac) opens a side thread on the selected text, like pressing Ask.
+	on(document, 'keydown', (e) => {
+		if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== 'KeyS' || e.repeat) return;
+		const s = selectionInAnswer();
+		if (!s || !site.conversationId()) return;
+		e.preventDefault();
+		e.stopPropagation();
+		pill.hide();
+		startThread(s);
+	}, true);
 	on(document, 'mouseup', onSelectionMaybeChanged);
 	on(document, 'keyup', (e) => { if (e.shiftKey || e.key === 'Shift') onSelectionMaybeChanged(e); });
 	on(document, 'mousedown', (e) => { if (!pill.isEvent(e)) pill.hide(); });
@@ -208,13 +251,14 @@
 		const o = state.open.get(thread.id);
 		if (!o) return;
 		const p = state.pending.get(thread.id);
+		const answerer = ST.answererFor(site, thread, state.settings);
 		o.ctl.render(thread, {
 			pending: p?.question || null,
 			partial: p?.partial || '',
 			partialHtml: p?.partialHtml || '',
 			error: state.errors.get(thread.id) || '',
-			sideUrl: site.sideUrl(thread),
-			modeLabel: site.modeLabel(thread),
+			sideUrl: answerer.sideUrl(thread),
+			modeLabel: answerer.modeLabel(thread),
 			whyText: '',
 		});
 		o.ctl.setBusy(!!p);
@@ -234,6 +278,7 @@
 				domAnswerText: locate(thread) ? ST.textOf(locate(thread).answerEl) : '',
 				onPartial: text => update({ partial: text }),
 				onPartialHtml: html => update({ partialHtml: html }),
+				settings: (state.settings = await ST.store.getSettings().catch(() => state.settings)),
 			});
 			thread.exchanges.push({ question, sent: r.sent, response: r.response || '', html: r.html || '', at: Date.now() });
 			try {
@@ -256,8 +301,9 @@
 
 	function friendlyError(e) {
 		if (ST.isContextGone(e)) return RELOAD_TEXT;
-		if (e?.kind === 'rpc' && (e.status === 403 || e.status === 404)) return `${site.name} refused this request (${e.status}). Its private requests may have changed. Details are in the browser console.`;
-		if (e?.status === 429) return `You have hit a usage limit on ${site.name}. Try again later.`;
+		if (e?.kind === 'rpc' && (e.status === 403 || e.status === 404)) return `Claude refused this request (${e.status}). Its private requests may have changed. Details are in the browser console.`;
+		if (e?.status === 429) return 'You have hit a usage limit. Try again later.';
+		if (['no-engine', 'needs-consent', 'no-temp'].includes(e?.kind)) return `${String(e.message).replace(/\.$/, '')}.`;
 		return String(e?.message || e).replace(/\.$/, '') + '. Details are in the browser console.';
 	}
 
@@ -316,6 +362,7 @@
 	// ======== following the open chat (these sites are single-page apps) ========
 
 	async function loadThreads() {
+		try { state.settings = await ST.store.getSettings(); } catch { state.settings = {}; }
 		try {
 			state.threads = state.conv ? await ST.store.listThreads(site.id, state.conv) : [];
 		} catch (e) {
@@ -327,7 +374,16 @@
 			const fresh = state.threads.find(t => t.id === o.thread.id);
 			if (fresh) { fresh.orgId ||= o.thread.orgId; Object.assign(o.thread, fresh); }
 		}
+		updateList();
 		onPageChange();
+	}
+
+	// ======== the list of side threads in this chat ========
+	// A small button at the side of the page lists every side thread in the open chat; picking one
+	// scrolls to its sentence and opens it. It can be hidden in the popup.
+	function updateList() {
+		const items = state.threads.filter(t => t.exchanges.length).sort((a, b) => (a.exchanges[0]?.at || 0) - (b.exchanges[0]?.at || 0));
+		list.update(state.settings.showList === false ? [] : items.map(t => ({ id: t.id, quote: t.quote, count: t.exchanges.length })), document.querySelector(site.ANSWER || 'main') || document.body);
 	}
 
 	async function onLocation() {
@@ -338,6 +394,11 @@
 		for (const id of [...state.open.keys()]) closeThread(id);
 		await loadThreads();
 	}
+	try {
+		const onStorage = (changes) => { if (changes['st:settings']) ST.store.getSettings().then(s => { state.settings = s; updateList(); for (const o of state.open.values()) render(o.thread); }).catch(() => {}); };
+		chrome.storage.onChanged.addListener(onStorage);
+		cleanups.push(() => { try { chrome.storage.onChanged.removeListener(onStorage); } catch {} });
+	} catch { /* extension reloaded */ }
 	const locTimer = setInterval(onLocation, 800);
 	cleanups.push(() => clearInterval(locTimer));
 	onLocation();

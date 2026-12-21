@@ -119,7 +119,7 @@ function fakeClaude({ nativeStatus = 200, nativeAnswer = 'Because hashing loses 
 
 function makeChrome(store, extra = {}) {
 	return {
-		runtime: { id: 'test-extension', getManifest: () => manifest, connect: extra.connect || (() => { throw new Error('no background'); }) },
+		runtime: { id: 'test-extension', getManifest: () => manifest, connect: extra.connect || (() => { throw new Error('no background'); }), sendMessage: (m, cb) => { if (cb) { cb({ ok: false, error: 'no background in this test' }); return undefined; } (extra.sent || []).push(m); return Promise.resolve({ ok: true }); } },
 		storage: { local: {
 			async get(k) { if (k === null) return structuredClone(store); const keys = Array.isArray(k) ? k : [k]; return Object.fromEntries(keys.filter(x => x in store).map(x => [x, structuredClone(store[x])])); },
 			async set(o) { Object.assign(store, structuredClone(o)); },
@@ -128,11 +128,11 @@ function makeChrome(store, extra = {}) {
 	};
 }
 
-function makePage({ html, url, fetch, store = {}, connect, before } = {}) {
+function makePage({ html, url, fetch, store = {}, connect, before, sent } = {}) {
 	const dom = new JSDOM(html, { url, runScripts: 'outside-only', pretendToBeVisual: true });
 	const w = dom.window;
 	w.document.cookie = `lastActiveOrg=${ORG}`;
-	w.chrome = makeChrome(store, { connect });
+	w.chrome = makeChrome(store, { connect, sent });
 	Object.assign(w, { fetch: fetch || (async () => new Response('no', { status: 500 })), Response, ReadableStream, TextEncoder, TextDecoder, DecompressionStream, Blob, AbortController, Headers });
 	Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
 	if (!w.CSS) w.CSS = {};
@@ -386,7 +386,7 @@ test('a newer copy loaded into the page makes the older one step aside', async (
 
 // ---------------- ChatGPT ----------------
 
-function fakeBackground({ answerHtml = '<p>Short answer.</p><table><tr><th>a</th></tr><tr><td>1</td></tr></table>' } = {}) {
+function fakeBackground({ answerHtml = '<p>Short answer.</p><table><tr><th>a</th></tr><tr><td>1</td></tr></table>', markdown = null } = {}) {
 	const asks = [];
 	const connect = ({ name }) => {
 		assert.equal(name, 'st-ask');
@@ -398,7 +398,9 @@ function fakeBackground({ answerHtml = '<p>Short answer.</p><table><tr><th>a</th
 			postMessage(m) {
 				asks.push(m);
 				setTimeout(() => listeners.forEach(f => f({ type: 'partial', html: '<p>Short</p>' })), 10);
-				setTimeout(() => listeners.forEach(f => f({ type: 'done', html: answerHtml, text: 'Short answer.', reseeded: false })), 30);
+				const md = markdown && markdown(m);
+				if (m.engine === 'site' && md === null) { setTimeout(() => listeners.forEach(f => f({ type: 'done', html: '<p>Site answer</p>', text: 'Site answer', reseeded: false })), 30); return; }
+				setTimeout(() => listeners.forEach(f => f(md != null ? { type: 'done', text: md, markdown: true, reseeded: false } : { type: 'done', html: answerHtml, text: 'Short answer.', reseeded: false })), 30);
 			},
 		};
 	};
@@ -414,7 +416,8 @@ test('ChatGPT: a thread sends its pack once to a background temporary chat, then
 	await sleep(150);
 	assert.equal(bg.asks.length, 0, 'opening sends nothing');
 	await ask(sh, 'Why is it one-way?');
-	assert.match(bg.asks[0].key, /^t-c0ffee00-[0-9a-f-]{12}$/);
+	assert.match(bg.asks[0].key, /^ch-44444444-[0-9a-f]{12}$/);
+	assert.equal(bg.asks[0].engine, 'chatgpt');
 	assert.match(bg.asks[0].seed, /^I'm asking a side question[\s\S]*What is a hash function, briefly\?[\s\S]*My question: Why is it one-way\?/);
 	assert.equal(bg.asks[0].prompt, null, 'the pack carries the question');
 	assert.match(sh.querySelector('.log').textContent, /Short answer/);
@@ -543,5 +546,461 @@ test('claude.ai voice: with no dictation button on the page, Chrome speech recog
 	await sleep(60);
 	assert.equal(sh.querySelector('.mic').dataset.state, '');
 	assert.equal(performActions(server.calls).length, 0, 'nothing was sent');
+	w.close();
+});
+
+// ---------------- 0.6: Gemini, any page, engines ----------------
+
+function geminiHtml() {
+	return `<!doctype html><html><body style="background:rgb(255,255,255);color:rgb(31,31,31)"><chat-window><infinite-scroller>
+<div class="conversation-container" id="c1aa11"><user-query><span><div class="query-text">How do websites store passwords?</div></span></user-query>
+  <model-response><message-content><div class="markdown" aria-busy="false"><p>They store a salted hash. A salt is random data added before hashing.</p></div></message-content></model-response></div>
+<div class="conversation-container" id="c2bb22"><user-query><span><div class="query-text">What is a hash function, briefly?</div></span></user-query>
+  <model-response><message-content><div class="markdown" aria-busy="false">${ANSWER_HTML}</div></message-content></model-response></div>
+</infinite-scroller></chat-window></body></html>`;
+}
+
+test('Gemini: highlight in an answer, the pack comes from Gemini\'s page, and a Gemini temporary chat answers', async () => {
+	const bg = fakeBackground();
+	const { w, store } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: bg.connect });
+	await sleep(50);
+	const { p, sh } = await openInline(w);
+	assert.equal(p.nextElementSibling?.hasAttribute('data-side-thread-host'), true, 'opens under the paragraph');
+	await ask(sh, 'Why does a salt help?');
+	assert.equal(bg.asks[0].engine, 'gemini');
+	assert.match(bg.asks[0].seed, /What I've asked in that conversation so far, in order:\n1\. How do websites store passwords\?\n2\. What is a hash function, briefly\?/);
+	assert.match(bg.asks[0].seed, /My message just before the answer I'm asking about:\n"""\nWhat is a hash function, briefly\?/);
+	assert.match(bg.asks[0].seed, /A related passage[\s\S]*salt is random data/);
+	assert.match(sh.querySelector('.log').textContent, /Short answer/);
+	assert.match(sh.querySelector('.mode').textContent, /Gemini in a temporary chat/);
+	const saved = store['st:t3:gemini:1548df0cb7546862'];
+	assert.equal(saved[0].engine, 'gemini');
+	assert.equal(saved[0].turnKey, 'c2bb22');
+	w.close();
+});
+
+test('Perplexity: the general layer finds the answer, and Perplexity itself answers by default', async () => {
+	const html = `<!doctype html><html><body><main>
+<div class="question">Explain hashing</div>
+<div class="prose"><h2>Hashes</h2><p>A hash maps data to a fixed size digest. It is one-way.</p><p>Use SHA-256 for new work.</p></div>
+<textarea placeholder="Ask anything"></textarea></main></body></html>`;
+	const bg = fakeBackground({ markdown: () => '| a | b |\n|--|--|\n| 1 | 2 |' });
+	const { w, store } = makePage({ html, url: 'https://www.perplexity.ai/search/hashing-abc', connect: bg.connect });
+	await sleep(50);
+	const { p, sh } = await openInline(w);
+	assert.equal(p.nextElementSibling?.hasAttribute('data-side-thread-host'), true);
+	await ask(sh, 'Why one-way?');
+	assert.equal(bg.asks[0].engine, 'perplexity');
+	assert.match(bg.asks[0].key, /^pe-/);
+	assert.match(bg.asks[0].seed, /The part of that answer around what I highlighted:[\s\S]*fixed size digest/);
+	assert.ok(sh.querySelector('.a .table-wrap table'), 'the answer\'s table is drawn');
+	assert.match(sh.querySelector('.mode').textContent, /Perplexity in an incognito session/);
+	assert.ok(Object.keys(store).some(k => k.startsWith('st:t3:web:www.perplexity.ai')));
+	w.close();
+});
+
+test('any other page with no chat markers: a plain article still works', async () => {
+	const html = `<!doctype html><html><body><article><h1>Notes</h1><p>Lattice problems are believed to be hard even for quantum computers, which is why they are used in post-quantum cryptography.</p><p>Learning with errors adds small noise to linear equations, and recovering the secret from noisy equations is hard.</p></article></body></html>`;
+	const bg = fakeBackground({ markdown: () => 'Because of the noise.' });
+	const store = {};
+	const { w } = makePage({ html, url: 'https://example.com/notes', connect: bg.connect, store });
+	await sleep(50);
+	const { sh } = await openInline(w, 'adds small noise');
+	// No AI of its own here, and none picked: nothing is sent, and the thread says what to do.
+	await ask(sh, 'Why does noise help?');
+	assert.equal(bg.asks.length, 0);
+	assert.match(sh.querySelector('.err').textContent, /tick Try this site's own AI, or pick another AI there/);
+	store['st:settings'] = { engine: 'claude' };
+	await ask(sh, 'Why does noise help?');
+	assert.equal(bg.asks[0].engine, 'claude', 'the AI picked in the popup answers');
+	assert.match(bg.asks[0].seed, /adds small noise to linear equations/);
+	assert.match(sh.querySelector('.log').textContent, /Because of the noise/);
+	w.close();
+});
+
+test('the engine picked in the popup answers on claude.ai too, and old threads keep theirs', async () => {
+	const server = fakeClaude();
+	const bg = fakeBackground();
+	const { w, store } = makePage({ html: claudeHtml(), url: `https://claude.ai/chat/${CONV}`, fetch: server.fetch, connect: bg.connect, store: { 'st:settings': { engine: 'chatgpt' } } });
+	await sleep(80);
+	const { sh } = await openInline(w);
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks[0].engine, 'chatgpt');
+	assert.equal(performActions(server.calls).filter(b => b.sendMessage).length, 0, 'claude.ai was not asked');
+	store['st:settings'] = { engine: 'claude' };
+	await ask(sh, 'And then?');
+	assert.equal(bg.asks[1].engine, 'chatgpt', 'the thread keeps the AI it started with');
+	w.close();
+});
+
+test('Gemini helper tab: turns on the temporary chat, types, sends and returns the answer', async () => {
+	const html = `<!doctype html><html><body><temp-chat-button><button aria-label="Turn on temporary chat">t</button></temp-chat-button>
+<rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt for Gemini"></div></rich-textarea><button aria-label="Send message">send</button><div id="hist"></div></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://gemini.google.com/app#st-helper=ge-page-abc123',
+		before: (w) => {
+			w.eval(bootstrap);
+			const box = () => w.document.querySelector('.ql-editor');
+			w.document.execCommand = (cmd, _ui, v) => { if (cmd === 'insertText') box().textContent = v; return true; };
+			const temp = w.document.querySelector('temp-chat-button button');
+			temp.addEventListener('click', () => temp.setAttribute('aria-label', 'Turn off temporary chat'));
+			w.document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
+				w.sent = box().textContent; box().textContent = '';
+				const r = w.document.createElement('model-response');
+				r.innerHTML = '<message-content><div class="markdown" aria-busy="true"><p>Par</p></div></message-content>';
+				w.document.getElementById('hist').appendChild(r);
+				setTimeout(() => { r.querySelector('.markdown').innerHTML = '<p>Full answer</p><button>Copy</button>'; r.querySelector('.markdown').setAttribute('aria-busy', 'false'); }, 150);
+			});
+			const msgs = [];
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage: m => msgs.push(m) }) });
+			w.helperMsgs = msgs;
+		},
+	});
+	await sleep(50);
+	assert.equal(w.helperMsgs[0].type, 'hello');
+	const r = await w.SideThread.geminiSend('Hello Gemini');
+	assert.equal(w.sent, 'Hello Gemini');
+	assert.equal(w.document.querySelector('temp-chat-button button').getAttribute('aria-label'), 'Turn off temporary chat');
+	assert.match(r.html, /Full answer/);
+	assert.doesNotMatch(r.html, /<button/);
+	w.close();
+});
+
+test('Gemini helper tab: if the temporary chat can\'t be turned on, nothing is sent', async () => {
+	const html = `<!doctype html><html><body><rich-textarea><div class="ql-editor" contenteditable="true" role="textbox"></div></rich-textarea><button aria-label="Send message">send</button></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://gemini.google.com/app#st-helper=ge-page-def456',
+		before: (w) => {
+			w.eval(bootstrap);
+			w.document.querySelector('[aria-label="Send message"]').addEventListener('click', () => { w.sent = true; });
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	await assert.rejects(w.SideThread.geminiSend('Hello', null, {}), (e) => /temporary chat, so nothing was sent/.test(e.message) && e.kind === 'no-temp');
+	assert.equal(w.sent, undefined);
+	w.close();
+});
+
+test('Claude helper tab: the first prompt starts a temporary side chat, later prompts continue it', async () => {
+	const server = fakeClaude({ replyFor: (t) => `Reply to ${t}` });
+	const { w } = makePage({
+		html: '<!doctype html><html><body><main></main></body></html>', url: 'https://claude.ai/new#st-helper=cl-page-abc123', fetch: server.fetch,
+		before: (w) => {
+			w.eval(bootstrap);
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	assert.equal(w.document.querySelector('[data-side-thread-pill]'), null, 'no UI in a helper tab');
+	const send = w.SideThread.helperSenders.claude;
+	const a = await send('Pack and question');
+	assert.equal(a.markdown, true);
+	assert.match(a.text, /Reply to Pack and question/);
+	const b = await send('Follow-up');
+	const sends = performActions(server.calls).filter(x => x.sendMessage);
+	assert.equal(sends[0].sendMessage.isTemporary, true);
+	assert.equal(sends[1].header.conversationId, sends[0].header.conversationId, 'same side chat');
+	assert.equal(sends[1].sendMessage.parentMessageId, sends[0].sendMessage.assistantMessageId);
+	assert.match(b.text, /Reply to Follow-up/);
+	w.close();
+});
+
+test('Gemini helper tab: a switch that Gemini draws late is still found, and the temporary chat card confirms it', async () => {
+	const html = `<!doctype html><html><body><rich-textarea><div class="ql-editor" contenteditable="true" role="textbox"></div></rich-textarea><button aria-label="Send message">send</button><div id="top"></div><div id="hist"></div></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://gemini.google.com/app#st-helper=ge-page-late01',
+		before: (w) => {
+			w.eval(bootstrap);
+			const box = () => w.document.querySelector('.ql-editor');
+			w.document.execCommand = (cmd, _ui, v) => { if (cmd === 'insertText') box().textContent = v; return true; };
+			// The switch appears 1.2 s after the message box, and its label never changes; only the card shows.
+			setTimeout(() => {
+				w.document.getElementById('top').innerHTML = '<temp-chat-button><button aria-label="Turn on temporary chat">t</button></temp-chat-button>';
+				w.document.querySelector('temp-chat-button button').addEventListener('click', () => { w.document.getElementById('top').insertAdjacentHTML('beforeend', '<div class="temporary-chat-card">Temporary chat</div>'); });
+			}, 1200);
+			w.document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
+				w.sent = box().textContent;
+				const r = w.document.createElement('model-response');
+				r.innerHTML = '<message-content><div class="markdown" aria-busy="false"><p>Late but fine</p></div></message-content>';
+				w.document.getElementById('hist').appendChild(r);
+			});
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	const r = await w.SideThread.geminiSend('Hi');
+	assert.equal(w.sent, 'Hi');
+	assert.match(r.html, /Late but fine/);
+	w.close();
+});
+
+test('Gemini page: if Gemini can\'t go temporary, nothing is sent anywhere and the thread says why', async () => {
+	const asks = [];
+	const connect = () => {
+		const listeners = [];
+		return {
+			onMessage: { addListener: f => listeners.push(f) }, onDisconnect: { addListener() {} }, disconnect() {},
+			postMessage(m) {
+				asks.push(m);
+				setTimeout(() => listeners.forEach(f => f({ type: 'error', message: 'Could not switch Gemini to a temporary chat, so nothing was sent', kind: 'no-temp' })), 20);
+			},
+		};
+	};
+	const { w } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect });
+	await sleep(50);
+	const { sh } = await openInline(w);
+	await ask(sh, 'Why?');
+	assert.deepEqual(asks.map(a => a.engine), ['gemini'], 'Claude is not asked unless picked');
+	assert.match(sh.querySelector('.err').textContent, /Could not switch Gemini to a temporary chat/);
+	w.close();
+});
+
+test('the thread lines up with the paragraph above it, measured where the paragraph really is', async () => {
+	const { w } = makePage({
+		html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: fakeBackground().connect,
+		before: (w) => {
+			// jsdom has no layout: the paragraph is drawn 233 px from the left and 708 px wide (like
+			// Gemini's centred column), and a block after it starts at 10 px across the whole width.
+			w.Element.prototype.getBoundingClientRect = function () {
+				if (this.tagName === 'P' || this.tagName === 'H2' || this.tagName === 'UL') return { left: 233, top: 0, width: 708, height: 20, right: 941, bottom: 20 };
+				if (this.hasAttribute('data-side-thread-host')) { const l = 10 + (parseFloat(this.style.marginLeft) || 0); const wd = parseFloat(this.style.width) || 1154; return { left: l, top: 0, width: wd, height: 50, right: l + wd, bottom: 50 }; }
+				return { left: 10, top: 0, width: 1154, height: 400, right: 1164, bottom: 400 };
+			};
+		},
+	});
+	await sleep(50);
+	const { p } = await openInline(w);
+	const host = p.nextElementSibling;
+	assert.equal(host.style.marginLeft, '223px');
+	assert.equal(host.style.width, '708px');
+	w.close();
+});
+
+test('Perplexity helper tab: turns on incognito, types, sends and returns the answer', async () => {
+	const html = `<!doctype html><html><body><button aria-label="Use incognito: create anonymous sessions that aren't saved to your history and expire after 24 hours">i</button>
+<div contenteditable="true" role="textbox" data-lexical-editor="true" aria-label="Ask anything…"></div><button aria-label="Submit">go</button><main id="m"></main></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://www.perplexity.ai/#st-helper=pe-page-abc123',
+		before: (w) => {
+			w.eval(bootstrap);
+			const box = () => w.document.querySelector('[data-lexical-editor]');
+			w.document.execCommand = (cmd, _ui, v) => { if (cmd === 'insertText') box().textContent = v; return true; };
+			const inc = w.document.querySelector('button[aria-label^="Use incognito"]');
+			inc.addEventListener('click', () => inc.setAttribute('aria-label', 'Exit incognito'));
+			w.document.querySelector('[aria-label="Submit"]').addEventListener('click', () => {
+				w.sent = box().textContent;
+				setTimeout(() => { w.document.getElementById('m').innerHTML = '<div class="prose"><p>Perplexity answer</p></div>'; }, 100);
+			});
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	const r = await w.SideThread.perplexitySend('Hello Perplexity', null, { stableMs: 300 });
+	assert.equal(w.sent, 'Hello Perplexity');
+	assert.equal(w.document.querySelector('button').getAttribute('aria-label'), 'Exit incognito');
+	assert.match(r.html, /Perplexity answer/);
+	w.close();
+});
+
+// ---------------- 0.8: DeepSeek and Grok ----------------
+
+function deepseekHtml() {
+	const msg = (k, inner) => `<div data-virtual-list-item-key="${k}"><div class="ds-message">${inner}</div></div>`;
+	return `<!doctype html><html><body><div class="ds-virtual-list"><div class="ds-virtual-list-items"><div class="ds-virtual-list-visible-items">
+${msg(1, 'What is a hash function, briefly?')}
+${msg(2, `<div class="ds-think-content"><div class="ds-markdown"><p>Thinking about digests and salts before answering here.</p></div></div><div class="ds-markdown ds-assistant-message-main-content">${ANSWER_HTML}</div>`)}
+</div></div></div><textarea placeholder="Message DeepSeek" name="search"></textarea></body></html>`;
+}
+
+test('DeepSeek: reads the answer without its thinking, and asks only after you allow history', async () => {
+	const bg = fakeBackground();
+	const store = {};
+	const { w } = makePage({ html: deepseekHtml(), url: 'https://chat.deepseek.com/a/chat/s/b07eb226-38af-4f5c-a709-f6a5fbe65ae6', connect: bg.connect, store });
+	await sleep(50);
+	const { p, sh } = await openInline(w);
+	assert.equal(p.nextElementSibling?.hasAttribute('data-side-thread-host'), true);
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks.length, 0, 'nothing sent without permission');
+	assert.match(sh.querySelector('.err').textContent, /DeepSeek has no private chat[\s\S]*Nothing was sent/);
+	store['st:settings'] = { allowHistory: { deepseek: true } };
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks[0].engine, 'deepseek');
+	assert.match(bg.asks[0].seed, /My message just before the answer I'm asking about:\n"""\nWhat is a hash function, briefly\?/);
+	assert.doesNotMatch(bg.asks[0].seed, /Thinking about digests/, 'the thinking panel is left out');
+	assert.match(sh.querySelector('.mode').textContent, /saved in your DeepSeek history/);
+	w.close();
+});
+
+test('Grok page: Grok answers by default', async () => {
+	const html = `<!doctype html><html><body><main><div class="message-bubble"><div class="response-content-markdown"><p>A hash maps data to a fixed size digest. It is one-way.</p><p>Use SHA-256 for new work.</p></div></div><textarea aria-label="Ask Grok anything"></textarea></main></body></html>`;
+	const bg = fakeBackground();
+	const { w } = makePage({ html, url: 'https://grok.com/c/abc', connect: bg.connect });
+	await sleep(50);
+	const { sh } = await openInline(w);
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks[0].engine, 'grok');
+	assert.match(sh.querySelector('.mode').textContent, /Grok in a private chat/);
+	w.close();
+});
+
+test('Grok helper tab: turns on Private Chat, types into the box, sends and reads the answer', async () => {
+	const html = `<!doctype html><html><body><button aria-label="Switch to Private Chat">Private</button><textarea aria-label="Ask Grok anything"></textarea><button aria-label="Send">send</button><main id="m"></main></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://grok.com/#st-helper=gr-page-abc123',
+		before: (w) => {
+			w.eval(bootstrap);
+			const priv = w.document.querySelector('button[aria-label="Switch to Private Chat"]');
+			priv.addEventListener('click', () => { priv.setAttribute('aria-label', 'Exit Private Chat'); priv.setAttribute('aria-pressed', 'true'); });
+			w.document.querySelector('[aria-label="Send"]').addEventListener('click', () => {
+				w.sent = w.document.querySelector('textarea').value;
+				setTimeout(() => { w.document.getElementById('m').innerHTML = '<div class="response-content-markdown"><p>Grok answer</p></div>'; }, 100);
+			});
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	const r = await w.SideThread.grokSend('Hello Grok', null, { stableMs: 300 });
+	assert.equal(w.sent, 'Hello Grok');
+	assert.equal(w.document.querySelector('button').getAttribute('aria-pressed'), 'true');
+	assert.match(r.html, /Grok answer/);
+	w.close();
+});
+
+test('DeepSeek helper tab: types, presses the round Send button and reads the answer, not the thinking', async () => {
+	const html = `<!doctype html><html><body><div id="m"></div><div><div><div><textarea placeholder="Message DeepSeek" name="search"></textarea><div role="button" class="ds-button ds-button--primary ds-button--filled ds-button--circle">s</div></div></div></div></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://chat.deepseek.com/#st-helper=de-page-abc123',
+		before: (w) => {
+			w.eval(bootstrap);
+			w.document.querySelector('.ds-button--primary').addEventListener('click', () => {
+				w.sent = w.document.querySelector('textarea').value;
+				setTimeout(() => { w.document.getElementById('m').innerHTML = '<div class="ds-message"><div class="ds-think-content"><div class="ds-markdown"><p>thinking</p></div></div><div class="ds-markdown ds-assistant-message-main-content"><p>DeepSeek answer</p></div></div>'; }, 100);
+			});
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	const r = await w.SideThread.deepseekSend('Hello DeepSeek', null, { stableMs: 300 });
+	assert.equal(w.sent, 'Hello DeepSeek');
+	assert.match(r.html, /DeepSeek answer/);
+	assert.doesNotMatch(r.html, /thinking/);
+	w.close();
+});
+
+// ---------------- 0.9: universal ----------------
+
+test('an unknown chat site: nothing is sent until you allow its own AI, then it is asked by guessing', async () => {
+	const html = `<!doctype html><html><body><main><div class="prose"><p>Lattice problems are believed to be hard even for quantum computers.</p><p>Learning with errors adds small noise to linear equations.</p></div><textarea placeholder="Message"></textarea></main></body></html>`;
+	const bg = fakeBackground({ markdown: () => null });
+	const store = {};
+	const { w } = makePage({ html, url: 'https://chat.example.org/c/1', connect: bg.connect, store });
+	await sleep(50);
+	const { sh } = await openInline(w, 'adds small noise');
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks.length, 0);
+	assert.match(sh.querySelector('.err').textContent, /tick Try this site's own AI/);
+	store['st:settings'] = { allowAuto: { 'https://chat.example.org': true } };
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks[0].engine, 'site');
+	assert.equal(bg.asks[0].origin, 'https://chat.example.org');
+	assert.match(sh.querySelector('.mode').textContent, /this site's own AI/);
+	w.close();
+});
+
+test('Chrome\'s built-in AI is gone: a setting left from 0.9 falls back to the site\'s own AI', async () => {
+	const bg = fakeBackground();
+	const { w } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: bg.connect, store: { 'st:settings': { engine: 'chrome' } } });
+	await sleep(50);
+	const { sh } = await openInline(w);
+	await ask(sh, 'Why?');
+	assert.equal(bg.asks[0].engine, 'gemini');
+	w.close();
+});
+
+test('the guessing driver finds the message box and Send, and reads the new answer', async () => {
+	const html = `<!doctype html><html><body><div id="chat"><div class="msg"><p>An old answer that was already here before.</p></div></div>
+<form><div><input type="search" placeholder="Search chats"><textarea placeholder="Type a message"></textarea><button type="button" aria-label="Send message">→</button></div></form></body></html>`;
+	const { w } = makePage({
+		html, url: 'https://chat.example.org/#st-helper=si-page-abc123',
+		before: (w) => {
+			w.document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
+				const q = w.document.querySelector('textarea').value;
+				w.sent = q;
+				const chat = w.document.getElementById('chat');
+				chat.insertAdjacentHTML('beforeend', `<div class="msg user">${q}</div>`);
+				setTimeout(() => chat.insertAdjacentHTML('beforeend', '<div class="msg bot"><p>The new answer from this site, long enough to count.</p></div>'), 120);
+			});
+			w.chrome = makeChrome({}, { connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {} }) });
+		},
+	});
+	await sleep(50);
+	assert.equal(w.SideThread.helperKey(), 'si-page-abc123', 'the key is read from the address when bootstrap did not run');
+	const r = await w.SideThread.autoSend('My side question here', null, { stableMs: 300 });
+	assert.equal(w.sent, 'My side question here');
+	assert.match(r.text, /The new answer from this site/);
+	assert.doesNotMatch(r.text, /old answer|My side question/);
+	w.close();
+});
+
+// ---------------- 0.10: faster, the list, the shortcut ----------------
+
+test('highlighting asks for a ready tab for the AI that would answer, but not on claude.ai', async () => {
+	const sent = [];
+	const { w } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: fakeBackground().connect, sent });
+	await sleep(50);
+	await select(w);
+	assert.equal(JSON.stringify(sent), JSON.stringify([{ type: 'warm', engine: 'gemini', origin: 'https://gemini.google.com' }]));
+	await select(w, 'one-way');
+	assert.equal(sent.length, 1, 'not again right away');
+	w.close();
+	const sent2 = [];
+	const { w: w2 } = makePage({ html: claudeHtml(), url: `https://claude.ai/chat/${CONV}`, fetch: fakeClaude().fetch, sent: sent2 });
+	await sleep(50);
+	await select(w2);
+	assert.equal(sent2.length, 0, 'claude.ai is asked directly, no tab');
+	w2.close();
+	const sent3 = [];
+	const { w: w3 } = makePage({ html: deepseekHtml(), url: 'https://chat.deepseek.com/a/chat/s/abc', connect: fakeBackground().connect, sent: sent3 });
+	await sleep(50);
+	await select(w3);
+	assert.equal(sent3.length, 0, 'DeepSeek is not opened before you allow its history');
+	w3.close();
+});
+
+test('Alt+S opens a side thread on the selected text', async () => {
+	const { w } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: fakeBackground().connect });
+	await sleep(50);
+	const p = await select(w);
+	w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ß', code: 'KeyS', altKey: true, bubbles: true }));
+	await sleep(40);
+	assert.ok(shadowOf(w), 'the thread opened');
+	assert.equal(p.nextElementSibling?.hasAttribute('data-side-thread-host'), true);
+	w.close();
+});
+
+test('the list shows the side threads in this chat and opens the one you pick', async () => {
+	const bg = fakeBackground();
+	const store = {};
+	const { w } = makePage({ html: geminiHtml(), url: 'https://gemini.google.com/app/1548df0cb7546862', connect: bg.connect, store });
+	await sleep(50);
+	const listRoot = () => w.document.querySelector('[data-side-thread-list]')?.shadowRoot;
+	assert.equal(listRoot().querySelector('.btn').style.display, 'none', 'hidden with no threads');
+	const { sh } = await openInline(w);
+	await ask(sh, 'Why?');
+	await sleep(50);
+	assert.equal(listRoot().querySelector('.btn').style.display, 'inline-flex');
+	assert.equal(listRoot().querySelector('.count').textContent, '1');
+	sh.querySelector('.close').click();
+	await sleep(400);
+	assert.equal(shadowOf(w), undefined, 'closed');
+	listRoot().querySelector('.btn').click();
+	const item = listRoot().querySelector('.item');
+	assert.match(item.textContent, /fixed size digest/);
+	assert.match(item.textContent, /1 question/);
+	item.click();
+	await sleep(40);
+	assert.ok(shadowOf(w), 'picking it opened the thread again');
+	assert.equal(listRoot().querySelector('.panel').hidden, true);
 	w.close();
 });

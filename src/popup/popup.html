@@ -3,20 +3,44 @@
 <head>
 <meta charset="utf-8">
 <style>
-body { font: 13px/1.5 system-ui, sans-serif; width: 290px; margin: 14px; color: #1f1e1b; }
+body { font: 13px/1.5 system-ui, sans-serif; width: 300px; margin: 14px; color: #1f1e1b; }
 h1 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
 h1 img { width: 20px; height: 20px; }
-p { margin: 0 0 8px; color: #55524b; }
-button { margin-top: 4px; font: inherit; padding: 5px 10px; border-radius: 7px; border: 1px solid #d9d5cc; background: #fff; cursor: pointer; }
-button:hover { border-color: #a9a399; }
+p { margin: 0 0 10px; color: #55524b; }
+label { display: block; font-weight: 600; margin: 12px 0 4px; }
+label.check { font-weight: 400; display: flex; gap: 6px; align-items: flex-start; color: inherit; }
+select, button { font: inherit; padding: 5px 10px; border-radius: 7px; border: 1px solid #d9d5cc; background: #fff; color: inherit; cursor: pointer; }
+select { width: 100%; }
+button:hover, select:hover { border-color: #a9a399; }
+.site { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e6e2d9; }
 #status { color: #2f7d4f; margin-top: 8px; min-height: 1em; }
-@media (prefers-color-scheme: dark) { body { background: #262624; color: #ece9e1; } p { color: #a29f96; } button { background: #30302d; color: inherit; border-color: #4a4944; } }
+#status.err { color: #b5412b; }
+@media (prefers-color-scheme: dark) { body { background: #262624; color: #ece9e1; } p { color: #a29f96; } select, button { background: #30302d; border-color: #4a4944; } .site { border-color: #3a3936; } }
 </style>
 </head>
 <body>
 <h1><img src="../../icons/48.png" alt="">Stacks</h1>
-<p>Select part of an answer on claude.ai or ChatGPT and press Ask. A side thread opens right under it, and the main chat stays as it is.</p>
-<p>The first question sends a small pack picked on your computer, with your questions so far, the answer around your highlight and the few earlier passages that relate to it. Follow ups send only the new question.</p>
-<p>Press the microphone in a thread to speak. It uses the site's own voice input.</p>
+<p>Select part of an answer and press Ask. A side thread opens right under it, and the main chat stays as it is.</p>
+<label for="engine">Who answers side questions</label>
+<select id="engine">
+  <option value="auto">Each site's own AI</option>
+  <option value="claude">Always Claude</option>
+  <option value="chatgpt">Always ChatGPT</option>
+  <option value="gemini">Always Gemini</option>
+  <option value="perplexity">Always Perplexity</option>
+  <option value="grok">Always Grok</option>
+  <option value="deepseek">Always DeepSeek</option>
+</select>
+<label class="check"><input type="checkbox" id="allow-deepseek"> Let DeepSeek answer even though it saves side chats in my DeepSeek history (it has no private chat)</label>
+<p id="engine-note">With "Each site's own AI", Stacks asks claude.ai, ChatGPT, Gemini, Perplexity, Grok and DeepSeek on their own sites. On another chat site, tick Try this site's own AI below, or pick one here.</p>
+<label class="check"><input type="checkbox" id="show-list"> Show the list of side threads at the side of the page</label>
+<p>Shortcut. Select text, then press <b id="shortcut">Alt+S</b> to open a side thread on it.</p>
+<div class="site">
+  <div id="site-text">Checking this tab…</div>
+  <button id="site-btn" type="button" hidden></button>
+  <label class="check" id="auto-row" hidden><input type="checkbox" id="allow-auto"> <span id="auto-text">Try this site's own AI</span></label>
+</div>
+<div id="status"></div>
+<script src="popup.js"></script>
 </body>
 </html>
