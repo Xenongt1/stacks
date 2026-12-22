@@ -319,7 +319,7 @@ button { position: fixed; display: none; align-items: center; gap: 5px; padding:
 button.show { opacity: 1; transform: none; }
 button:hover { border-color: var(--line-strong); }
 @media (prefers-reduced-motion: reduce) { button { transition: none; transform: none; } }
-</style><button type="button" aria-label="Ask a side question about the selection">${ICONS.branch}<span>Ask</span></button>`;
+</style><button type="button" aria-label="Ask a side question about the selection">${ICONS.branch}<span>Stacks thread</span></button>`;
 		const btn = root.querySelector('button');
 		btn.title = `Ask a side question (${ST.SHORTCUT_TEXT || 'Alt+S'})`;
 		let onClick = null;
